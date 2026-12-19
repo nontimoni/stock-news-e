@@ -12,42 +12,62 @@ const NEWS_SOURCES = {
 const NEWS_WATCH = /\b(FOMC|Federal Reserve|Fed rate|tariffs?|earthquake|semiconductors?|profit warning|ceasefire|earnings|innovation|new technology|war|invasion|tsunami|flood|typhoon)\b|日銀|政策金利|業績予想|業績修正|半導体|地震|関税|停戦|戦争|決算|台風|新技術|新製品|津波|洪水/i;
 const NEWS_LIMIT = 4 * 1024 * 1024;
 const NEWS_FOLDER = 'stock_news_e_private';
-const NEWS_FOLDER_ID = '';  // Optional pre-created owner-only folder. Do not commit personal IDs.
+const NEWS_META = 'id,name,mimeType,ownedByMe,shared,trashed,size,appProperties';
 
-function requirePrivate_(resource) {
-  const owner = resource.getOwner();
-  if (!owner || !owner.getEmail() || owner.getEmail() !== Session.getEffectiveUser().getEmail() ||
-      resource.isTrashed() || resource.getSharingAccess() !== DriveApp.Access.PRIVATE ||
-      resource.getEditors().length || resource.getViewers().length) {
-    throw new Error('Private, unshared, owner-only Drive storage required');
+function requirePrivate_(f, mime) {
+  if (!f || !f.id || !f.ownedByMe || f.shared !== false || f.trashed !== false ||
+      f.mimeType !== mime || !f.appProperties || f.appProperties.stockNews !== 'v1') {
+    throw new Error('Private, unshared, app-created Drive storage required');
   }
-  return resource;
+  return f;
 }
 
 function folder_(props) {
-  const id = props.getProperty('news.folder') || NEWS_FOLDER_ID;
-  // Never select a pre-existing folder by display name.
-  const folder = requirePrivate_(id ? DriveApp.getFolderById(id) : DriveApp.createFolder(NEWS_FOLDER));
-  if (!id) props.setProperty('news.folder', folder.getId());
+  const id = props.getProperty('news.folder.v1');
+  const mimeType = 'application/vnd.google-apps.folder';
+  const folder = requirePrivate_(id ? Drive.Files.get(id, {fields: NEWS_META}) :
+    Drive.Files.create({name: NEWS_FOLDER, mimeType, appProperties: {stockNews: 'v1'}},
+      null, {fields: NEWS_META}), mimeType);
+  if (!id) props.setProperty('news.folder.v1', folder.id);
   return folder;
 }
 
-function journal_(folder, name) {
-  const files = folder.getFilesByName(name);
-  const file = files.hasNext() ? requirePrivate_(files.next()) : null;
-  if (files.hasNext() || (file && (file.getSize() > NEWS_LIMIT || file.getMimeType() !== 'text/plain'))) {
-    throw new Error('Invalid or oversized journal');
+// Media download uses the Drive v3 endpoint. Never send credentials to a feed.
+function readJournal_(file) {
+  const res = UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/' +
+    encodeURIComponent(file.id) + '?alt=media', {
+    headers: {Authorization: 'Bearer ' + ScriptApp.getOAuthToken()},
+    followRedirects: false, muteHttpExceptions: true, validateHttpsCertificates: true
+  });
+  if (res.getResponseCode() !== 200 || res.getContent().length !== Number(file.size)) {
+    throw new Error('Journal read failed');
   }
-  const text = file ? file.getBlob().getDataAsString('UTF-8') : '';
+  return res.getContentText('UTF-8');
+}
+
+function journal_(folder, name) {
+  const result = Drive.Files.list({
+    q: "'" + folder.id + "' in parents and trashed=false and name='" + name + "'",
+    fields: 'nextPageToken,incompleteSearch,files(' + NEWS_META + ')', pageSize: 2
+  });
+  const files = result.files || [];
+  const mimeType = 'text/plain';
+  if (result.nextPageToken || result.incompleteSearch || files.length > 1) throw new Error('Ambiguous journal');
+  const file = files.length ? requirePrivate_(files[0], mimeType) : null;
+  if (file && !(Number(file.size) <= NEWS_LIMIT)) throw new Error('Journal size limit');
+  const text = file ? readJournal_(file) : '';
   if (text && !text.endsWith('\n')) throw new Error('Truncated journal');
   return {
     rows: text.trim() ? text.trim().split('\n').map(line => JSON.parse(line)) : [],
     append(rows) {
       if (!rows.length) return;
       const next = text + rows.map(row => JSON.stringify(row) + '\n').join('');
-      if (Utilities.newBlob(next).getBytes().length > NEWS_LIMIT) throw new Error('Journal size limit');
-      if (file) file.setContent(next);
-      else folder.createFile(name, next, MimeType.PLAIN_TEXT);
+      const blob = Utilities.newBlob(next, mimeType, name);
+      if (blob.getBytes().length > NEWS_LIMIT) throw new Error('Journal size limit');
+      const saved = file ? Drive.Files.update({}, file.id, blob, {fields: NEWS_META}) :
+        Drive.Files.create({name, mimeType, parents: [folder.id], appProperties: {stockNews: 'v1'}},
+          blob, {fields: NEWS_META});
+      requirePrivate_(saved, mimeType);
     }
   };
 }

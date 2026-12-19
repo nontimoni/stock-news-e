@@ -75,9 +75,10 @@ python3 -m research.news_night private/g11.zip
 
 ## 5分間隔のニュース収集
 
-1. 本人だけが使うGoogle Apps Scriptプロジェクトに [Code.gs](tools/news_gas/Code.gs) をコピーします。NEWS_FOLDER_ID を空欄にしておくと、初回に非共有のフォルダを作ります。個別のIDは公開しないでください。
-2. `installStockNews` を実行し、Googleの権限を確認します。外部RSSの取得、所有者の確認、Driveへの読み書き、トリガーの管理に使います。初回に少なくとも1つの取得が成功すると、5分間隔で `pollStockNews` を実行するトリガーを登録します。ウェブアプリの公開は不要です。
-3. `stock_e_health_YYYY-MM-DD.jsonl` の取得状況を配信元ごとに確認します。失敗や記録の途切れは欠測として扱います。`stopStockNews` は収集トリガーだけを解除し、履歴を残します。
+1. 本人だけが使う新しいGoogle Apps Scriptプロジェクトに [Code.gs](tools/news_gas/Code.gs) をコピーします。プロジェクトの設定でマニフェストをエディタに表示し、[appsscript.json](tools/news_gas/appsscript.json) の内容を反映します。高度なDriveサービスv3と必要な権限を指定する設定です。
+2. `installStockNews` を実行し、Googleの権限を確認します。`drive.file` はアプリ単位で許可されたファイルにアクセスする権限です。このコードでは自分で作成した専用フォルダとファイルだけを扱います。`script.external_request` は公開RSSの取得とGoogle Drive APIへの接続、`script.scriptapp` は不在時の自動実行に使います。メールアドレスの読み取りやメール送信の権限は不要です。
+3. 初回実行時に、Drive内に `stock_news_e_private` を新しく作り、IDをユーザープロパティに保存します。同名の既存フォルダは選びません。フォルダとファイルは本人所有・非共有で、このアプリの識別情報があることを確認します。
+4. 初回に少なくとも1つの配信元から取得できると、5分間隔で `pollStockNews` を実行するトリガーを登録します。ウェブアプリの公開は不要です。`stock_e_health_YYYY-MM-DD.jsonl` で配信元ごとの成否を確認し、失敗や記録の途切れは欠測として扱います。`stopStockNews` は収集トリガーだけを解除し、履歴を残します。
 
 [FRBの金融政策RSS](https://www.federalreserve.gov/feeds/feeds.htm) と [GDELTの記事一覧](https://blog.gdeltproject.org/announcing-the-gdelt-article-list-rss-feed/) を使います。GDELTでは日英の指定語を含む見出しと直近の訂正を記録します。重複判定はGDELTではUTC当日と前日が対象です。全件取得や時刻の正確さは保証できません。ファイルの上限は4MiBです。[Googleの実行枠](https://developers.google.com/apps-script/guides/services/quotas)や配信元の状況も確認してください。
 

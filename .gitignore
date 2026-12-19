@@ -19,3 +19,5 @@ output/
 *.pem
 *.key
 *.gs.txt
+
+!/tools/news_gas/appsscript.json
