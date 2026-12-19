@@ -37,7 +37,7 @@ function readJournal_(file) {
   const res = UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/' +
     encodeURIComponent(file.id) + '?alt=media', {
     headers: {Authorization: 'Bearer ' + ScriptApp.getOAuthToken()},
-    followRedirects: false, muteHttpExceptions: true, validateHttpsCertificates: true
+    timeoutSeconds: 6, followRedirects: false, muteHttpExceptions: true, validateHttpsCertificates: true
   });
   if (res.getResponseCode() !== 200 || res.getContent().length !== Number(file.size)) {
     throw new Error('Journal read failed');
@@ -127,18 +127,31 @@ function newItems_(source, at, previous, items) {
 function pollSource_(source, folder, props) {
   const previous = props.getProperty('news.last.' + source);
   const result = {source, status: 'error', new_count: 0, gap_seconds: null};
+  const start = Date.now();
   let phase = 'fetch';
   try {
     const response = UrlFetchApp.fetch(NEWS_SOURCES[source], {
-      followRedirects: false, muteHttpExceptions: true, validateHttpsCertificates: true
+      timeoutSeconds: 6, followRedirects: false, muteHttpExceptions: true, validateHttpsCertificates: true
     });
+    result.fetch_ms = Date.now() - start;
     result.http = response.getResponseCode();
     if (result.http !== 200) throw new Error('HTTP status');
     phase = 'size';
     const xml = response.getContentText('UTF-8');
     if (xml.length > NEWS_LIMIT || response.getContent().length > NEWS_LIMIT) throw new Error('Large feed');
+    const version = source === 'gdelt' ? Utilities.base64Encode(
+      Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, xml, Utilities.Charset.UTF_8)) : '';
+    const stamp = new Date().toISOString();
+    if (previous && previous.slice(0, 10) === stamp.slice(0, 10) && version &&
+        version === props.getProperty('news.gdelt.version')) {
+      props.setProperty('news.last.' + source, stamp);
+      return Object.assign(result, {status: 'ok', at: stamp, unchanged: true, parse_ms: 0,
+        total_ms: Date.now() - start, gap_seconds: gapSeconds_(stamp, previous)});
+    }
     phase = 'parse';
     const items = feedItems_(xml);
+    if (!items.length) throw new Error('Empty feed');
+    result.parse_ms = Date.now() - start - result.fetch_ms;
     const at = new Date().toISOString(), day = at.slice(0, 10);
     const yesterday = new Date(Date.parse(at) - 86400000).toISOString().slice(0, 10);
     result.at = at;
@@ -147,16 +160,22 @@ function pollSource_(source, folder, props) {
     const prior = source === 'fed' ? [] : journal_(folder, 'stock_e_gdelt_' + yesterday + '.jsonl').rows;
     const data = newItems_(source, at, prior.concat(file.rows), items);
     file.append(data.rows);
+    if (version) props.setProperty('news.gdelt.version', version);
     props.setProperty('news.last.' + source, at);
     Object.assign(result, {status: 'ok', new_count: data.rows.length,
       rejected: data.rejected, filtered: data.filtered, duplicates: data.duplicates});
   } catch (e) {
     result.error = phase; // Do not expose exception payloads or the contents of a feed.
   }
+  result.total_ms = Date.now() - start;
   result.at = result.at || new Date().toISOString();
-  const elapsed = previous ? (Date.parse(result.at) - Date.parse(previous)) / 1000 : 0;
-  if (elapsed > 450) result.gap_seconds = elapsed;
+  result.gap_seconds = gapSeconds_(result.at, previous);
   return result;
+}
+
+function gapSeconds_(at, previous) {
+  const elapsed = previous ? (Date.parse(at) - Date.parse(previous)) / 1000 : 0;
+  return elapsed > 450 ? elapsed : null;
 }
 
 function runNews_(props) {

@@ -49,7 +49,9 @@ const drive = {
 };
 const mock = {
   console: {log() {}},
-  Utilities: {getUuid: () => String(++uid), newBlob: (text,mimeType,name) => ({text,mimeType,name,getBytes: () => Buffer.from(text)})},
+  Utilities: {base64Encode: b => b.toString('base64'), DigestAlgorithm:{SHA_256:'sha256'},
+    Charset: {UTF_8:'utf8'}, computeDigest: (method,s) => require('node:crypto').createHash(method).update(s).digest(),
+    getUuid: () => String(++uid), newBlob: (text,mimeType,name) => ({text,mimeType,name,getBytes: () => Buffer.from(text)})},
   Drive: {Files:drive},
   PropertiesService: {getUserProperties: () => ({getProperty: k => props.get(k), setProperty: (k,v) => props.set(k,v)})},
   LockService: {getScriptLock: () => ({tryLock: () => !locked && (locked = true), releaseLock: () => {locked = false;}})},
@@ -62,6 +64,7 @@ const mock = {
   },
   UrlFetchApp: {fetch(url, options) {
     assert.equal(options.followRedirects, false);
+    assert.equal(options.timeoutSeconds,6);
     assert.equal(options.validateHttpsCertificates,true);
     if (url.startsWith('https://www.googleapis.com/drive/v3/files/')) {
       assert.equal(options.headers.Authorization, 'Bearer SYNTHETIC');
@@ -109,8 +112,23 @@ assert.equal(fed.length,1);
 assert.equal(fed[0].published_at,null);
 const health = Array.from(files.keys()).filter(s=>s.includes('health')).flatMap(n=>mock.journal_(folder,n).rows);
 assert.equal(health.length,6);
+assert.equal(health[5].unchanged,true);
+assert.equal(health[5].new_count,0);
+assert.equal(health[5].parse_ms,0);
 assert.equal(health[0].status,'error');
 assert.equal(health[2].new_count,1);
+assert.ok(health[2].total_ms >= health[2].fetch_ms + health[2].parse_ms);
+const savedFetch = mock.UrlFetchApp.fetch;
+mock.UrlFetchApp.fetch = (url,options) => {
+  if (url.includes('gdeltproject.org')) throw new Error('feed timeout');
+  return savedFetch(url,options);
+};
+mock.pollStockNews();
+const afterTimeout = mock.journal_(folder,'stock_e_health_' + new Date().toISOString().slice(0,10) + '.jsonl').rows;
+assert.equal(afterTimeout.at(-2).status,'ok');
+assert.equal(afterTimeout.at(-1).status,'error');
+assert.equal(afterTimeout.at(-1).error,'fetch');
+mock.UrlFetchApp.fetch=savedFetch;
 assert.ok(health[4].gap_seconds>450);
 assert.equal(props.get('news.folder.v1'),folder.id);
 const name='stock_e_fed.jsonl';
