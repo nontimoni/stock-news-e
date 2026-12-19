@@ -5,6 +5,7 @@ import argparse
 import json
 from pathlib import Path
 import re
+from statistics import median
 
 from stocklab.news_links import CATEGORIES, instant, map_events, matcher, normalize
 
@@ -14,9 +15,36 @@ DEFAULT = dict(links=[dict(symbol="SPY", relation="market",
 SOURCE = re.compile(r"stock_e_(fed|(?:health|gdelt)_\d{4}-\d\d-\d\d)\.jsonl")
 
 
+def feed_lags(rows, successful):
+    """RSS timestamp to observation, excluding first snapshots and corrections."""
+    first = min(successful, default=None)
+    excluded = Counter()
+    measured = []
+    for r in rows:
+        observed = instant(r["first_seen"])
+        if observed not in successful:
+            excluded["no_log"] += 1
+        elif observed == first:
+            excluded["first_batch"] += 1
+        elif r.get("supersedes"):
+            excluded["revision"] += 1
+        elif not r.get("published_at"):
+            excluded["missing_time"] += 1
+        else:
+            seconds = (observed - instant(r["published_at"])).total_seconds()
+            if seconds < 0:
+                excluded["future_time"] += 1
+            else:
+                measured.append(seconds)
+    return dict(count=len(measured), excluded=dict(excluded),
+                median_seconds=round(median(measured), 1) if measured else None,
+                over_600s=sum(x > 600 for x in measured))
+
+
 def digest(directory, cutoff, config=None):
     now = instant(cutoff)
     items, seen, polls = [], set(), []
+    successful = {"fed": set(), "gdelt": set()}
     for path in sorted(directory.glob("stock_e_*.jsonl")):
         if not SOURCE.fullmatch(path.name) or path.is_symlink() or not path.is_file():
             continue
@@ -27,6 +55,8 @@ def digest(directory, cutoff, config=None):
                 if r["source"] not in ("gdelt", "fed"):
                     raise ValueError("未登録の配信元です。")
                 if health:
+                    if r["status"] == "ok" and instant(r["at"]) <= now:
+                        successful[r["source"]].add(instant(r["at"]))
                     if now-timedelta(days=1) <= instant(r["at"]) <= now:
                         polls.append(r)
                     continue
@@ -48,6 +78,7 @@ def digest(directory, cutoff, config=None):
         logs = [r for r in polls if r["source"] == k]
         last = max((instant(r["at"]) for r in logs if r["status"] == "ok"), default=None)
         state[k] = dict(polls=len(logs), errors=sum(r["status"] != "ok" for r in logs),
+                        rss_lag=feed_lags((r for r in recent if r["source"] == k), successful[k]),
                         gaps=sum(bool(r.get("gap_seconds")) for r in logs),
                         last_ok=last.isoformat() if last else None,
                         stale=not last or now-last > timedelta(minutes=10))

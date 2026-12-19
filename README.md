@@ -91,6 +91,8 @@ python3 -m research.news_digest private/feeds --as-of "$(date -u +%FT%TZ)" --eve
 python3 -m stocklab.news_replay private/events.jsonl --as-of "$(date -u +%FT%TZ)" --alerts-only
 ```
 
+`health` 内の `rss_lag` には、直近24時間でのRSS記載時刻から初回取得までの秒数の中央値と、600秒を超えた件数を配信元別に記録します。読み込んだ成功ログの先頭回は過去の見出しを含むため除き、訂正、日時不明、未来時刻、対応ログなしも除外理由別に数えます。件数ゼロなら中央値は未評価です。RSS記載時刻と記事の実際の初出時刻には差があり得ます。
+
 別の銘柄を追加する際は `--links private/links.json` を news_digest に指定します。次は架空の仕入れ先を含む例です。関係が判明した時刻を known_at に指定し、将来の情報が過去に混入するのを防ぎます。
 
 ```json

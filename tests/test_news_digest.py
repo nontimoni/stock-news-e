@@ -12,7 +12,7 @@ class TestDriveImport(unittest.TestCase):
             at = "2026-12-19T18:00:00Z"
             later = "2026-12-19T18:05:00Z"
             item = dict(source="fed", first_seen=at, published_at=at, id="a",
-                        title="Synthetic test A1 Federal Reserve FOMC",
+                        title="Federal Reserve issues FOMC statement",
                         url="https://www.federalreserve.gov/press")
             other = dict(item, id="b", supersedes="a", first_seen=later, title="撤回 old")
             (p/"stock_e_fed.jsonl").write_text(json.dumps(item)+"\n"+json.dumps(other))
@@ -28,3 +28,16 @@ class TestDriveImport(unittest.TestCase):
             (p/"stock_e_fed.jsonl").write_text(json.dumps(other))
             with self.assertRaises(ValueError):
                 digest(p, later)
+
+    def test_lag_excludes_backlog_and_unknown_times(self):
+        from research.news_digest import feed_lags, instant
+        first, second = "2026-12-19T12:00:00Z", "2026-12-19T12:05:00Z"
+        row = dict(first_seen=second, published_at="2026-12-19T11:55:00Z")
+        items = [row, dict(row, first_seen=first), dict(row, supersedes="x"),
+                 dict(row, published_at=None), dict(row, published_at="2026-12-19T11:54:59Z"),
+                 dict(row, published_at="2026-12-19T12:06:00Z")]
+        stats = feed_lags(items, {instant(first), instant(second)})
+        self.assertEqual((stats["count"], stats["over_600s"], stats["median_seconds"]), (2, 1, 600.5))
+        self.assertEqual(stats["excluded"], dict(first_batch=1, revision=1, missing_time=1, future_time=1))
+        self.assertIsNone(feed_lags(items, set())["median_seconds"])
+        self.assertEqual(feed_lags(items, set())["excluded"], {"no_log": 6})
